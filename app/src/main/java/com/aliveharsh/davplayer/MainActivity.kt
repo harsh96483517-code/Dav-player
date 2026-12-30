@@ -37,6 +37,7 @@ class PlayerModel(app: Application) : AndroidViewModel(app) {
     var info by mutableStateOf<DavInfo?>(null); private set
     var status by mutableStateOf("Open a CP Plus .dav recording")
     var frame by mutableIntStateOf(0)
+    var ended by mutableIntStateOf(0)
     var playing by mutableStateOf(false)
     var speed by mutableFloatStateOf(1f)
     var muted by mutableStateOf(false)
@@ -61,7 +62,7 @@ class PlayerModel(app: Application) : AndroidViewModel(app) {
                     Triple(p, s, parseDav(s.channel))
                 }
                 stream?.close(); pfd?.close(); pfd = p; stream = s
-                frame = (if (cfg.getBoolean("resume", true)) prefs.getInt(key, 0) else 0).coerceIn(0, i.video.lastIndex); info = i; status = ""; start()
+                frame = (if (cfg.getBoolean("resume", true)) prefs.getInt(key, 0) else 0).coerceIn(0, i.video.lastIndex); info = i; status = ""; playing = true; start()
             } catch (e: CancellationException) { throw e }
             catch (e: Exception) { status = e.message ?: "Cannot open file" }
         }
@@ -70,8 +71,8 @@ class PlayerModel(app: Application) : AndroidViewModel(app) {
     private fun start() {
         val i = info ?: return; val s = surface ?: return; val c = stream?.channel ?: return
         if (player != null) return
-        player = Player(c, i, s, frame, { frame = it }, { playing = false }, { status = it; playing = false })
-            .also { it.speed = speed; it.muted = muted; it.start() }
+        player = Player(c, i, s, frame, { frame = it }, { playing = false; ended++ }, { status = it; playing = false })
+            .also { it.speed = speed; it.muted = muted; it.playing = playing; it.start() }
     }
     fun release() {
         player?.close(); player = null; playing = false
@@ -124,11 +125,9 @@ class MainActivity : ComponentActivity() {
         var tab by remember { mutableIntStateOf(0) }
         var playing by remember { mutableStateOf<Uri?>(null) }
         var queue by remember { mutableStateOf(emptyList<Uri>()) }
-        val open = { u: Uri, l: List<Uri> -> queue = l; if (isDav(u) || u.scheme == "content" && u.lastPathSegment?.contains('.') != true) m.open(u); playing = u }
+        val open = { u: Uri, l: List<Uri> -> queue = l; m.open(u); playing = u }
         LaunchedEffect(uri) { if (uri != null) { m.open(uri); playing = uri; consumed() } }
-        val dav = playing?.let { isDav(it) || it.lastPathSegment?.contains('.') != true } == true
-        val land = androidx.compose.ui.platform.LocalConfiguration.current.orientation == 2
-        val full = playing != null && (land || !dav)
+        val full = playing != null
         val light = MaterialTheme.colorScheme.background.red > .5f
         LaunchedEffect(full, resumes, light, playing) {
             val w = androidx.core.view.WindowCompat.getInsetsController(window, window.decorView)
@@ -144,87 +143,17 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }) { pad ->
-            Box(Modifier.padding(pad)) {
+            Box(Modifier.padding(if (playing == null) pad else PaddingValues())) {
                 val current = playing
                 if (current == null) when (tab) {
                     0 -> Library(false, open)
                     1 -> Folders { open(it, listOf(it)) }
                     2 -> Library(true, open)
                     else -> Settings()
-                } else if (dav) {
-                    androidx.activity.compose.BackHandler { playing = null }
-                    Screen(m)
-                } else VideoPlayer(current, queue) { playing = null }
+                } else DavScreen(m, queue, current, { open(it, queue) }, { playing = null }, ::screenshot)
             }
         }
     }
 
-    @Composable
-    private fun Screen(m: PlayerModel) {
-        val pick = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { if (it != null) {
-            runCatching { contentResolver.takePersistableUriPermission(it, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
-            m.open(it) } }
-        var view by remember { mutableStateOf<TextureView?>(null) }
-        var turn by remember { mutableIntStateOf(0) }
-        var details by remember { mutableStateOf(false) }
-        val i = m.info
-        val land = androidx.compose.ui.platform.LocalConfiguration.current.orientation == 2
-        var show by remember { mutableStateOf(true) }
-        Column(Modifier.fillMaxSize().background(Color(0xFF05080C)).padding(12.dp)) {
-            Box(Modifier.weight(1f).fillMaxWidth().clickable { show = !show }, contentAlignment = Alignment.Center) {
-                if (i != null) {
-                    val ratio = i.width.toFloat() / i.height
-                    BoxWithConstraints(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                        val side = turn % 180 != 0
-                        val w = if (side) minOf(maxHeight, maxWidth * ratio) else minOf(maxWidth, maxHeight * ratio)
-                        AndroidView({ c -> TextureView(c).apply {
-                            surfaceTextureListener = object : TextureView.SurfaceTextureListener {
-                                var s: Surface? = null
-                                override fun onSurfaceTextureAvailable(t: SurfaceTexture, w: Int, h: Int) { s = Surface(t); m.attach(s) }
-                                override fun onSurfaceTextureSizeChanged(t: SurfaceTexture, w: Int, h: Int) {}
-                                override fun onSurfaceTextureDestroyed(t: SurfaceTexture): Boolean { m.attach(null); s?.release(); return true }
-                                override fun onSurfaceTextureUpdated(t: SurfaceTexture) {}
-                            }
-                            view = this
-                        } }, Modifier.requiredSize(w, w / ratio).rotate(turn.toFloat()))
-                    }
-                }
-                if (m.status.isNotEmpty()) Text(m.status, color = Color.White)
-            }
-            if (!land || show || i == null) Column(Modifier.fillMaxWidth().background(Color(0x1AFFFFFF), RoundedCornerShape(28.dp))
-                .border(1.dp, Color(0x33FFFFFF), RoundedCornerShape(28.dp)).padding(12.dp)) {
-                if (i != null) {
-                    val f = i.video[m.frame.coerceIn(0, i.video.lastIndex)]
-                    Text(davDate(f.date), color = Color.White)
-                    Slider(m.frame.toFloat(), { m.seek(it.toInt()) }, valueRange = 0f..i.video.lastIndex.coerceAtLeast(1).toFloat())
-                    val n = SPEEDS.indexOf(m.speed).coerceAtLeast(0)
-                    Text("Speed ${m.speed}x" + if (m.speed >= 8f) " (keyframes only)" else "", color = Color.White)
-                    Slider(n.toFloat(), { m.speed = SPEEDS[Math.round(it)]; m.player?.speed = m.speed },
-                        valueRange = 0f..SPEEDS.lastIndex.toFloat(), steps = SPEEDS.size - 2)
-                    Row(Modifier.horizontalScroll(rememberScrollState())) {
-                        TextButton({ m.toggle() }) { Text(if (m.playing) "Pause" else "Play") }
-                        TextButton({ m.pause(); m.seek((m.frame - 1).coerceAtLeast(0)) }) { Text("◀ Frame") }
-                        TextButton({ m.pause(); m.player?.step = 1 }) { Text("Frame ▶") }
-                        FilterChip(m.muted, { m.muted = !m.muted; m.player?.muted = m.muted }, { Text("Mute") })
-                        TextButton({ view?.let { screenshot(it) } }) { Text("Shot") }
-                        TextButton({ turn = (turn + 90) % 360 }) { Text("Rotate") }
-                        TextButton({
-                            requestedOrientation = if (resources.configuration.orientation == 1)
-                                ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE else ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
-                        }) { Text("Landscape") }
-                        TextButton({ details = true }) { Text("Info") }
-                    }
-                }
-                Button({ pick.launch(arrayOf("*/*")) }, Modifier.fillMaxWidth()) { Text("Open DAV file") }
-            }
-        }
-        if (details && i != null) AlertDialog({ details = false }, { TextButton({ details = false }) { Text("OK") } },
-            title = { Text("Recording info") }, text = {
-                Text("Channel: ${i.channel + 1}\nStart: ${davDate(i.video.first().date)}\nEnd: ${davDate(i.video.last().date)}\n" +
-                    "Duration: ${i.video.last().ms / 1000} s\nResolution: ${i.width}×${i.height}\nFPS: ${if (i.fps > 0) i.fps else "unknown"}\n" +
-                    "Codec: ${if (i.hevc) "H.265" else "H.264"}\nAudio: ${if (i.audio.isEmpty()) "none" else if (i.audioCodec in listOf(10, 12, 14, 16, 22, 26)) "${i.rate} Hz" else "unsupported codec"}\n" +
-                    "Damaged sections skipped: ${i.damaged}")
-            })
-    }
-    override fun onStop() { super.onStop(); exo?.pause(); androidx.lifecycle.ViewModelProvider(this)[PlayerModel::class.java].pause() }
+    override fun onStop() { super.onStop(); androidx.lifecycle.ViewModelProvider(this)[PlayerModel::class.java].pause() }
 }

@@ -25,18 +25,12 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
-import androidx.media3.common.*
-import androidx.media3.common.Player as Player_
-import androidx.media3.exoplayer.ExoPlayer
-import androidx.media3.ui.AspectRatioFrameLayout
-import androidx.media3.ui.PlayerView
 import kotlinx.coroutines.*
 import kotlinx.coroutines.sync.*
 import java.io.*
 
-val VIDEO_EXT = setOf("mp4","mkv","avi","mov","3gp","webm","m4v","ts","mts","m2ts","dav","dhav")
+val VIDEO_EXT = setOf("dav","dhav")
 fun isDav(u: Uri) = u.lastPathSegment?.substringAfterLast('.')?.lowercase() in setOf("dav", "dhav")
-var exo: ExoPlayer? = null
 
 class Meta(val bmp: Bitmap?, val info: String)
 private val gate = Semaphore(2)
@@ -150,12 +144,12 @@ fun Library(favOnly: Boolean, open: (Uri, List<Uri>) -> Unit) {
         if (!allowed) Button({
             if (Build.VERSION.SDK_INT >= 30) c.startActivity(Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, Uri.parse("package:${c.packageName}")))
             else ask.launch(android.Manifest.permission.READ_EXTERNAL_STORAGE)
-        }) { Text("Allow file access to see videos") }
-        OutlinedTextField(query, { query = it }, Modifier.fillMaxWidth(), placeholder = { Text("Search name or folder") },
+        }) { Text("Allow file access to see DAV files") }
+        OutlinedTextField(query, { query = it }, Modifier.fillMaxWidth(), placeholder = { Text("Search DAV name or folder") },
             singleLine = true, shape = RoundedCornerShape(24.dp))
         Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            listOf("All", "Recent", "DAV", "Playlist").forEachIndexed { n, s -> FilterChip(filter == n, { filter = n }, { Text(s) }) }
-            AssistChip({ sort = (sort + 1) % 4; cfg.edit().putInt("sort", sort).apply() }, { Text(listOf("Newest", "A–Z", "Largest", "Longest")[sort]) })
+            listOf(0 to "All", 1 to "Recent", 3 to "Playlist").forEach { (n, s) -> FilterChip(filter == n, { filter = n }, { Text(s) }) }
+            AssistChip({ sort = (sort + 1) % 3; cfg.edit().putInt("sort", sort).apply() }, { Text(listOf("Newest", "A–Z", "Largest").getOrElse(sort) { "Newest" }) })
             AssistChip({ grid = !grid; cfg.edit().putBoolean("grid", grid).apply() }, { Text(if (grid) "List" else "Grid") })
             AssistChip({ tick++ }, { Text("Refresh") })
         }
@@ -199,65 +193,3 @@ fun Library(favOnly: Boolean, open: (Uri, List<Uri>) -> Unit) {
     }
 }
 
-@Composable
-fun VideoPlayer(start: Uri, list: List<Uri>, back: () -> Unit) {
-    val c = LocalContext.current
-    val cfg = remember { c.getSharedPreferences("cfg", 0) }
-    val pos = remember { c.getSharedPreferences("resume", 0) }
-    var error by remember { mutableStateOf("") }
-    var mode by remember { mutableIntStateOf(cfg.getInt("aspect", 0)) }
-    var locked by remember { mutableStateOf(false) }
-    var hint by remember { mutableStateOf("") }
-    var view by remember { mutableStateOf<PlayerView?>(null) }
-    var controls by remember { mutableStateOf(true) }
-    val player = remember(start) {
-        ExoPlayer.Builder(c).setSeekBackIncrementMs(10000).setSeekForwardIncrementMs(10000).build().apply {
-            val queue = list.filter { !isDav(it) }.ifEmpty { listOf(start) }
-            val at = queue.indexOf(start).coerceAtLeast(0)
-            setMediaItems(queue.map { MediaItem.fromUri(it) }, at, if (cfg.getBoolean("resume", true)) pos.getLong(start.toString(), 0) else 0)
-            pauseAtEndOfMediaItems = !cfg.getBoolean("next", true)
-            setPlaybackSpeed(cfg.getFloat("speed", 1f)); volume = if (cfg.getBoolean("muted", false)) 0f else 1f
-            addListener(object : Player_.Listener {
-                override fun onPlayerError(e: PlaybackException) { error = "Cannot play this video: ${e.errorCodeName}" }
-            })
-            prepare(); play()
-        }
-    }
-    DisposableEffect(player) {
-        exo = player; addRecent(c, start)
-        val win = (c as android.app.Activity).window
-        onDispose {
-            win.attributes = win.attributes.apply { screenBrightness = -1f }
-            player.currentMediaItem?.localConfiguration?.uri?.let {
-                pos.edit().putLong(it.toString(), if (player.playbackState == Player_.STATE_ENDED) 0 else player.currentPosition).apply()
-            }
-            player.release(); exo = null
-        }
-    }
-    BackHandler(onBack = back)
-    Box(Modifier.fillMaxSize().background(androidx.compose.ui.graphics.Color.Black)) {
-        val shape = if (mode < 3) Modifier.fillMaxSize() else Modifier.align(Alignment.Center).aspectRatio(if (mode == 3) 16f / 9f else 4f / 3f)
-        AndroidView({ PlayerView(it).apply {
-            this.player = player; keepScreenOn = true
-            setShowSubtitleButton(true); setShowShuffleButton(true)
-            setRepeatToggleModes(Player_.REPEAT_MODE_ONE or Player_.REPEAT_MODE_ALL)
-            controllerShowTimeoutMs = 3000
-            setControllerVisibilityListener(PlayerView.ControllerVisibilityListener { v -> controls = v == android.view.View.VISIBLE })
-            if (cfg.getBoolean("gestures", true)) gestures(this) { h -> hint = h }
-            view = this
-        } }, shape, update = {
-            it.resizeMode = when (mode) { 0 -> 0; 2 -> AspectRatioFrameLayout.RESIZE_MODE_ZOOM; else -> AspectRatioFrameLayout.RESIZE_MODE_FILL }
-        })
-        if (locked) Box(Modifier.fillMaxSize().clickable { controls = !controls })
-        if (controls) Row(Modifier.align(Alignment.TopEnd)) {
-            if (!locked) {
-                TextButton({ mode = (mode + 1) % 5; cfg.edit().putInt("aspect", mode).apply() }) { Text(listOf("Fit", "Stretch", "Crop", "16:9", "4:3")[mode]) }
-                TextButton({ view?.let { capture(it) } }) { Text("Shot") }
-            }
-            TextButton({ locked = !locked; view?.useController = !locked; controls = true }) { Text(if (locked) "Unlock" else "Lock") }
-        }
-        if (hint.isNotEmpty()) Text(hint, Modifier.align(Alignment.Center), color = androidx.compose.ui.graphics.Color.White,
-            style = MaterialTheme.typography.headlineSmall)
-        if (error.isNotEmpty()) Text(error, Modifier.align(Alignment.Center), color = androidx.compose.ui.graphics.Color.White)
-    }
-}
