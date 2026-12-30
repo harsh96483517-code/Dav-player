@@ -93,7 +93,14 @@ class MainActivity : ComponentActivity() {
         super.onCreate(b)
         window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         if (b == null) incoming = intent.data
-        setContent { MaterialTheme(darkColorScheme(primary = Color(0xFF38E1C6))) { App(incoming, { incoming = null }) } }
+        setContent {
+            val p = getSharedPreferences("cfg", 0)
+            val tick = themeTick
+            val theme = remember(tick) { p.getInt("theme", 1) }
+            val accent = remember(tick) { Color(ACCENTS[p.getInt("accent", 0) % ACCENTS.size]) }
+            val dark = theme == 1 || theme == 0 && isSystemInDarkTheme()
+            MaterialTheme(if (dark) darkColorScheme(primary = accent) else lightColorScheme(primary = accent)) { App(incoming, { incoming = null }) }
+        }
     }
     override fun onNewIntent(i: Intent) { super.onNewIntent(i); incoming = i.data }
 
@@ -115,25 +122,39 @@ class MainActivity : ComponentActivity() {
     @Composable
     private fun App(uri: Uri?, consumed: () -> Unit, m: PlayerModel = viewModel()) {
         var tab by remember { mutableIntStateOf(0) }
-        LaunchedEffect(uri) { if (uri != null) { m.open(uri); tab = 0; consumed() } }
+        var playing by remember { mutableStateOf<Uri?>(null) }
+        var queue by remember { mutableStateOf(emptyList<Uri>()) }
+        val open = { u: Uri, l: List<Uri> -> queue = l; if (isDav(u) || u.scheme == "content" && u.lastPathSegment?.contains('.') != true) m.open(u); playing = u }
+        LaunchedEffect(uri) { if (uri != null) { m.open(uri); playing = uri; consumed() } }
+        val dav = playing?.let { isDav(it) || it.lastPathSegment?.contains('.') != true } == true
         val land = androidx.compose.ui.platform.LocalConfiguration.current.orientation == 2
-        val full = land && tab == 0
-        LaunchedEffect(full, resumes) {
+        val full = playing != null && (land || !dav)
+        val light = MaterialTheme.colorScheme.background.red > .5f
+        LaunchedEffect(full, resumes, light, playing) {
             val w = androidx.core.view.WindowCompat.getInsetsController(window, window.decorView)
             val bars = androidx.core.view.WindowInsetsCompat.Type.systemBars()
             if (full) w.hide(bars) else w.show(bars)
+            w.isAppearanceLightStatusBars = light && playing == null
         }
         Updater()
-        Scaffold(containerColor = Color(0xFF05080C), bottomBar = {
-            if (!full) NavigationBar(containerColor = Color(0x1AFFFFFF)) {
-                listOf("Player", "Files", "Recent", "Settings").forEachIndexed { n, s ->
-                    NavigationBarItem(tab == n, { tab = n }, { Text(listOf("▶", "▤", "◷", "⚙")[n]) }, label = { Text(s) })
+        Scaffold(bottomBar = {
+            if (playing == null) NavigationBar {
+                listOf("Library", "Folders", "Favorites", "Settings").forEachIndexed { n, s ->
+                    NavigationBarItem(tab == n, { tab = n }, { Text(listOf("▶", "▤", "♥", "⚙")[n]) }, label = { Text(s) })
                 }
             }
         }) { pad ->
             Box(Modifier.padding(pad)) {
-                val open = { u: Uri -> m.open(u); tab = 0 }
-                when (tab) { 0 -> Screen(m); 1 -> Files(open); 2 -> Recent(open); else -> Settings() }
+                val current = playing
+                if (current == null) when (tab) {
+                    0 -> Library(false, open)
+                    1 -> Folders { open(it, listOf(it)) }
+                    2 -> Library(true, open)
+                    else -> Settings()
+                } else if (dav) {
+                    androidx.activity.compose.BackHandler { playing = null }
+                    Screen(m)
+                } else VideoPlayer(current, queue) { playing = null }
             }
         }
     }
@@ -205,5 +226,5 @@ class MainActivity : ComponentActivity() {
                     "Damaged sections skipped: ${i.damaged}")
             })
     }
-    override fun onStop() { super.onStop(); androidx.lifecycle.ViewModelProvider(this)[PlayerModel::class.java].pause() }
+    override fun onStop() { super.onStop(); exo?.pause(); androidx.lifecycle.ViewModelProvider(this)[PlayerModel::class.java].pause() }
 }

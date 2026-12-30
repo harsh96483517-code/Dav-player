@@ -7,6 +7,8 @@ import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -34,7 +36,7 @@ private fun list(c: Context, tree: Uri, id: String): List<Item> {
         while (it.moveToNext()) {
             val dir = it.getString(4) == D.Document.MIME_TYPE_DIR
             val name = it.getString(1)
-            if (dir || name.endsWith(".dav", true))
+            if (dir || name.substringAfterLast('.').lowercase() in VIDEO_EXT)
                 out.add(Item(D.buildDocumentUriUsingTree(tree, it.getString(0)), name, it.getLong(2), it.getLong(3), dir))
         }
     }
@@ -87,7 +89,7 @@ fun Folders(open: (Uri) -> Unit) {
             TextButton({ confirm = true }) { Text("Delete") }
             if (sel.size == 1) TextButton({ renaming = files.first { it.uri in sel }; newName = renaming!!.name }) { Text("Rename") }
         }
-        if (files.isEmpty()) Text("No DAV files or folders here", color = MaterialTheme.colorScheme.onBackground)
+        if (files.isEmpty()) Text("No videos or folders here", color = MaterialTheme.colorScheme.onBackground)
         val sorted = when (sort) { 0 -> files.sortedBy { it.name.lowercase() }; 1 -> files.sortedByDescending { it.size }
             else -> files.sortedByDescending { it.date } }.sortedByDescending { it.dir }
         LazyColumn {
@@ -145,7 +147,7 @@ fun Settings() {
     var muted by remember { mutableStateOf(p.getBoolean("muted", false)) }
     var speed by remember { mutableFloatStateOf(p.getFloat("speed", 1f)) }
     val color = MaterialTheme.colorScheme.onBackground
-    Column(Modifier.fillMaxSize().padding(20.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(20.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
         Row { Text("Resume playback", Modifier.weight(1f), color); Switch(resume, { resume = it; p.edit().putBoolean("resume", it).apply() }) }
         Row { Text("Start muted", Modifier.weight(1f), color); Switch(muted, { muted = it; p.edit().putBoolean("muted", it).apply() }) }
         for ((k, label) in listOf("scan" to "Auto scan DAV files", "update" to "Auto update check")) {
@@ -156,6 +158,18 @@ fun Settings() {
             val all = SPEEDS
             speed = all[(all.indexOf(speed) + 1) % all.size]; p.edit().putFloat("speed", speed).apply()
         }) { Text("Default speed: ${speed}x") }
+        val c = LocalContext.current
+        for ((k, label) in listOf("gestures" to "Gesture controls", "next" to "Auto-play next")) {
+            var on by remember { mutableStateOf(p.getBoolean(k, true)) }
+            Row { Text(label, Modifier.weight(1f), color); Switch(on, { on = it; p.edit().putBoolean(k, it).apply() }) }
+        }
+        var theme by remember { mutableIntStateOf(p.getInt("theme", 1)) }
+        Button({ theme = (theme + 1) % 3; p.edit().putInt("theme", theme).apply(); themeTick++ }) { Text("Theme: " + listOf("System", "Dark", "Light")[theme]) }
+        Button({ p.edit().putInt("accent", (p.getInt("accent", 0) + 1) % ACCENTS.size).apply(); themeTick++ }) { Text("Change accent color") }
+        Button({
+            for (n in listOf("recent", "resume")) c.getSharedPreferences(n, 0).edit().clear().apply()
+            Toast.makeText(c, "History cleared", Toast.LENGTH_SHORT).show()
+        }) { Text("Clear history") }
         HorizontalDivider()
         Text("About\nDAV Player ${BuildConfig.VERSION_NAME} by ALIVE HARSH\nPlays DHAV recordings (H.264/H.265).", color = color)
     }
