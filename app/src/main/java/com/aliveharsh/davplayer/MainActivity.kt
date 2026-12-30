@@ -92,7 +92,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(b: Bundle?) {
         super.onCreate(b)
         if (b == null) incoming = intent.data
-        setContent { MaterialTheme(darkColorScheme(primary = Color(0xFF38E1C6))) { App(incoming) { incoming = null } } }
+        setContent { MaterialTheme(darkColorScheme(primary = Color(0xFF38E1C6))) { App(incoming, { incoming = null }) } }
     }
     override fun onNewIntent(i: Intent) { super.onNewIntent(i); incoming = i.data }
 
