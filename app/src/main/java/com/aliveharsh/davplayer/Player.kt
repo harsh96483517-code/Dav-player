@@ -63,6 +63,7 @@ class Player(private val ch: FileChannel, private val info: DavInfo, private val
                 if (!eos) {
                     val i = codec.dequeueInputBuffer(5000)
                     if (i >= 0) {
+                        if (speed >= 8f && playing) while (next <= info.video.lastIndex && !info.video[next].key) next++
                         if (next > info.video.lastIndex) {
                             codec.queueInputBuffer(i, 0, 0, 0, MediaCodec.BUFFER_FLAG_END_OF_STREAM); eos = true
                         } else {

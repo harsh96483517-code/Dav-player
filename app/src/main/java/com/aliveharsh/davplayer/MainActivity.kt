@@ -91,10 +91,13 @@ class MainActivity : ComponentActivity() {
     private var incoming by mutableStateOf<Uri?>(null)
     override fun onCreate(b: Bundle?) {
         super.onCreate(b)
+        window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         if (b == null) incoming = intent.data
         setContent { MaterialTheme(darkColorScheme(primary = Color(0xFF38E1C6))) { App(incoming, { incoming = null }) } }
     }
     override fun onNewIntent(i: Intent) { super.onNewIntent(i); incoming = i.data }
+
+    override fun onResume() { super.onResume(); resumes++ }
 
     private fun screenshot(t: TextureView) {
         val bmp = t.bitmap ?: return
@@ -113,8 +116,16 @@ class MainActivity : ComponentActivity() {
     private fun App(uri: Uri?, consumed: () -> Unit, m: PlayerModel = viewModel()) {
         var tab by remember { mutableIntStateOf(0) }
         LaunchedEffect(uri) { if (uri != null) { m.open(uri); tab = 0; consumed() } }
+        val land = androidx.compose.ui.platform.LocalConfiguration.current.orientation == 2
+        val full = land && tab == 0
+        LaunchedEffect(full, resumes) {
+            val w = androidx.core.view.WindowCompat.getInsetsController(window, window.decorView)
+            val bars = androidx.core.view.WindowInsetsCompat.Type.systemBars()
+            if (full) w.hide(bars) else w.show(bars)
+        }
+        Updater()
         Scaffold(containerColor = Color(0xFF05080C), bottomBar = {
-            NavigationBar(containerColor = Color(0x1AFFFFFF)) {
+            if (!full) NavigationBar(containerColor = Color(0x1AFFFFFF)) {
                 listOf("Player", "Files", "Recent", "Settings").forEachIndexed { n, s ->
                     NavigationBarItem(tab == n, { tab = n }, { Text(listOf("▶", "▤", "◷", "⚙")[n]) }, label = { Text(s) })
                 }
@@ -136,8 +147,10 @@ class MainActivity : ComponentActivity() {
         var turn by remember { mutableIntStateOf(0) }
         var details by remember { mutableStateOf(false) }
         val i = m.info
+        val land = androidx.compose.ui.platform.LocalConfiguration.current.orientation == 2
+        var show by remember { mutableStateOf(true) }
         Column(Modifier.fillMaxSize().background(Color(0xFF05080C)).padding(12.dp)) {
-            Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+            Box(Modifier.weight(1f).fillMaxWidth().clickable { show = !show }, contentAlignment = Alignment.Center) {
                 if (i != null) {
                     val ratio = i.width.toFloat() / i.height
                     BoxWithConstraints(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -157,21 +170,21 @@ class MainActivity : ComponentActivity() {
                 }
                 if (m.status.isNotEmpty()) Text(m.status, color = Color.White)
             }
-            Column(Modifier.fillMaxWidth().background(Color(0x1AFFFFFF), RoundedCornerShape(28.dp))
+            if (!land || show || i == null) Column(Modifier.fillMaxWidth().background(Color(0x1AFFFFFF), RoundedCornerShape(28.dp))
                 .border(1.dp, Color(0x33FFFFFF), RoundedCornerShape(28.dp)).padding(12.dp)) {
                 if (i != null) {
                     val f = i.video[m.frame.coerceIn(0, i.video.lastIndex)]
                     Text(davDate(f.date), color = Color.White)
                     Slider(m.frame.toFloat(), { m.seek(it.toInt()) }, valueRange = 0f..i.video.lastIndex.coerceAtLeast(1).toFloat())
+                    val n = SPEEDS.indexOf(m.speed).coerceAtLeast(0)
+                    Text("Speed ${m.speed}x" + if (m.speed >= 8f) " (keyframes only)" else "", color = Color.White)
+                    Slider(n.toFloat(), { m.speed = SPEEDS[Math.round(it)]; m.player?.speed = m.speed },
+                        valueRange = 0f..SPEEDS.lastIndex.toFloat(), steps = SPEEDS.size - 2)
                     Row(Modifier.horizontalScroll(rememberScrollState())) {
                         TextButton({ m.toggle() }) { Text(if (m.playing) "Pause" else "Play") }
                         TextButton({ m.pause(); m.seek((m.frame - 1).coerceAtLeast(0)) }) { Text("◀ Frame") }
                         TextButton({ m.pause(); m.player?.step = 1 }) { Text("Frame ▶") }
-                        TextButton({
-                            val all = listOf(.25f, .5f, 1f, 2f, 4f, 8f)
-                            m.speed = all[(all.indexOf(m.speed) + 1) % all.size]; m.player?.speed = m.speed
-                        }) { Text("${m.speed}x") }
-                        TextButton({ m.muted = !m.muted; m.player?.muted = m.muted }) { Text(if (m.muted) "Unmute" else "Mute") }
+                        FilterChip(m.muted, { m.muted = !m.muted; m.player?.muted = m.muted }, { Text("Mute") })
                         TextButton({ view?.let { screenshot(it) } }) { Text("Shot") }
                         TextButton({ turn = (turn + 90) % 360 }) { Text("Rotate") }
                         TextButton({

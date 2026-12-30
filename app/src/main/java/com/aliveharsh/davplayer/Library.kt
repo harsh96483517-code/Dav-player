@@ -48,8 +48,10 @@ private fun share(c: Context, u: List<Uri>) {
     c.startActivity(Intent.createChooser(i, "Share"))
 }
 
+val SPEEDS = listOf(.25f, .5f, 1f, 2f, 3f, 4f, 8f, 16f, 32f)
+
 @Composable
-fun Files(open: (Uri) -> Unit) {
+fun Folders(open: (Uri) -> Unit) {
     val c = LocalContext.current
     val p = remember { c.getSharedPreferences("cfg", 0) }
     var tree by remember { mutableStateOf(p.getString("tree", null)?.let(Uri::parse)) }
@@ -128,7 +130,7 @@ fun Recent(open: (Uri) -> Unit) {
             val name = runCatching {
                 c.contentResolver.query(u, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { if (it.moveToFirst()) it.getString(0) else null }
             }.getOrNull()
-            u to (name ?: "Unavailable file")
+            u to (name ?: u.lastPathSegment ?: "Unavailable file")
         }
     }
     LazyColumn(Modifier.fillMaxSize().padding(12.dp)) {
@@ -146,11 +148,15 @@ fun Settings() {
     Column(Modifier.fillMaxSize().padding(20.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
         Row { Text("Resume playback", Modifier.weight(1f), color); Switch(resume, { resume = it; p.edit().putBoolean("resume", it).apply() }) }
         Row { Text("Start muted", Modifier.weight(1f), color); Switch(muted, { muted = it; p.edit().putBoolean("muted", it).apply() }) }
+        for ((k, label) in listOf("scan" to "Auto scan DAV files", "update" to "Auto update check")) {
+            var on by remember { mutableStateOf(p.getBoolean(k, true)) }
+            Row { Text(label, Modifier.weight(1f), color); Switch(on, { on = it; p.edit().putBoolean(k, it).apply() }) }
+        }
         Button({
-            val all = listOf(.25f, .5f, 1f, 2f, 4f, 8f)
+            val all = SPEEDS
             speed = all[(all.indexOf(speed) + 1) % all.size]; p.edit().putFloat("speed", speed).apply()
         }) { Text("Default speed: ${speed}x") }
         HorizontalDivider()
-        Text("About\nDAV Player 0.2 by ALIVE HARSH\nPlays DHAV recordings (H.264/H.265).", color = color)
+        Text("About\nDAV Player ${BuildConfig.VERSION_NAME} by ALIVE HARSH\nPlays DHAV recordings (H.264/H.265).", color = color)
     }
 }

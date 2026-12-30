@@ -1,5 +1,7 @@
 name: Build APK
 on: [push, workflow_dispatch]
+permissions:
+  contents: write
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -12,3 +14,5 @@ jobs:
       - run: gradle assembleDebug
       - uses: actions/upload-artifact@v4
         with: { name: DavPlayer-debug, path: app/build/outputs/apk/debug/*.apk }
+      - run: gh release create "v$((GITHUB_RUN_NUMBER+2))" app/build/outputs/apk/debug/app-debug.apk --title "DAV Player $((GITHUB_RUN_NUMBER+2))" --notes "Auto build"
+        env: { GH_TOKEN: "${{ github.token }}" }
