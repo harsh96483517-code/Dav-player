@@ -1,0 +1,196 @@
+package com.aliveharsh.davplayer
+import android.app.Application
+import android.content.ContentValues
+import android.content.Intent
+import android.content.pm.ActivityInfo
+import android.graphics.Bitmap
+import android.graphics.SurfaceTexture
+import android.net.Uri
+import android.os.Bundle
+import android.os.ParcelFileDescriptor
+import android.provider.MediaStore
+import android.view.Surface
+import android.view.TextureView
+import android.widget.Toast
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.*
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import androidx.lifecycle.viewmodel.compose.viewModel
+import kotlinx.coroutines.*
+import java.io.FileInputStream
+
+class PlayerModel(app: Application) : AndroidViewModel(app) {
+    var info by mutableStateOf<DavInfo?>(null); private set
+    var status by mutableStateOf("Open a CP Plus .dav recording")
+    var frame by mutableIntStateOf(0)
+    var playing by mutableStateOf(false)
+    var speed by mutableFloatStateOf(1f)
+    var muted by mutableStateOf(false)
+    var player: Player? = null; private set
+    private var pfd: ParcelFileDescriptor? = null
+    private var stream: FileInputStream? = null
+    private var surface: Surface? = null
+    private var key = ""
+    private var job: Job? = null
+    private val prefs = app.getSharedPreferences("resume", 0)
+
+    fun open(uri: Uri) {
+        addRecent(getApplication(), uri)
+        val cfg = getApplication<Application>().getSharedPreferences("cfg", 0)
+        speed = cfg.getFloat("speed", 1f); muted = cfg.getBoolean("muted", false)
+        job?.cancel(); release(); info = null; playing = false; key = uri.toString(); status = "Analysing file…"
+        job = viewModelScope.launch {
+            try {
+                val (p, s, i) = withContext(Dispatchers.IO) {
+                    val p = getApplication<Application>().contentResolver.openFileDescriptor(uri, "r")!!
+                    val s = FileInputStream(p.fileDescriptor)
+                    Triple(p, s, parseDav(s.channel))
+                }
+                stream?.close(); pfd?.close(); pfd = p; stream = s
+                frame = (if (cfg.getBoolean("resume", true)) prefs.getInt(key, 0) else 0).coerceIn(0, i.video.lastIndex); info = i; status = ""; start()
+            } catch (e: CancellationException) { throw e }
+            catch (e: Exception) { status = e.message ?: "Cannot open file" }
+        }
+    }
+    fun attach(s: Surface?) { if (s == null) release(); surface = s; start() }
+    private fun start() {
+        val i = info ?: return; val s = surface ?: return; val c = stream?.channel ?: return
+        if (player != null) return
+        player = Player(c, i, s, frame, { frame = it }, { playing = false }, { status = it; playing = false })
+            .also { it.speed = speed; it.muted = muted; it.start() }
+    }
+    fun release() {
+        player?.close(); player = null; playing = false
+        if (key.isNotEmpty() && info != null) prefs.edit().putInt(key, if (frame >= info!!.video.lastIndex) 0 else frame).apply()
+    }
+    fun toggle() {
+        val p = player ?: return
+        if (!playing && frame >= info!!.video.lastIndex) p.seek = 0
+        playing = !playing; p.playing = playing
+    }
+    fun seek(f: Int) { frame = f; player?.seek = f }
+    fun pause() { playing = false; player?.playing = false }
+    override fun onCleared() { release(); stream?.close(); pfd?.close() }
+}
+
+class MainActivity : ComponentActivity() {
+    private var incoming by mutableStateOf<Uri?>(null)
+    override fun onCreate(b: Bundle?) {
+        super.onCreate(b)
+        if (b == null) incoming = intent.data
+        setContent { MaterialTheme(darkColorScheme(primary = Color(0xFF38E1C6))) { App(incoming) { incoming = null } } }
+    }
+    override fun onNewIntent(i: Intent) { super.onNewIntent(i); incoming = i.data }
+
+    private fun screenshot(t: TextureView) {
+        val bmp = t.bitmap ?: return
+        val v = ContentValues().apply {
+            put(MediaStore.Images.Media.DISPLAY_NAME, "dav_${System.currentTimeMillis()}.png")
+            put(MediaStore.Images.Media.MIME_TYPE, "image/png")
+        }
+        val ok = runCatching {
+            val u = contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, v)!!
+            contentResolver.openOutputStream(u)!!.use { check(bmp.compress(Bitmap.CompressFormat.PNG, 100, it)) }
+        }.isSuccess
+        Toast.makeText(this, if (ok) "Screenshot saved" else "Screenshot failed", Toast.LENGTH_SHORT).show()
+    }
+
+    @Composable
+    private fun App(uri: Uri?, consumed: () -> Unit, m: PlayerModel = viewModel()) {
+        var tab by remember { mutableIntStateOf(0) }
+        LaunchedEffect(uri) { if (uri != null) { m.open(uri); tab = 0; consumed() } }
+        Scaffold(containerColor = Color(0xFF05080C), bottomBar = {
+            NavigationBar(containerColor = Color(0x1AFFFFFF)) {
+                listOf("Player", "Files", "Recent", "Settings").forEachIndexed { n, s ->
+                    NavigationBarItem(tab == n, { tab = n }, { Text(listOf("▶", "▤", "◷", "⚙")[n]) }, label = { Text(s) })
+                }
+            }
+        }) { pad ->
+            Box(Modifier.padding(pad)) {
+                val open = { u: Uri -> m.open(u); tab = 0 }
+                when (tab) { 0 -> Screen(m); 1 -> Files(open); 2 -> Recent(open); else -> Settings() }
+            }
+        }
+    }
+
+    @Composable
+    private fun Screen(m: PlayerModel) {
+        val pick = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { if (it != null) {
+            runCatching { contentResolver.takePersistableUriPermission(it, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
+            m.open(it) } }
+        var view by remember { mutableStateOf<TextureView?>(null) }
+        var turn by remember { mutableIntStateOf(0) }
+        var details by remember { mutableStateOf(false) }
+        val i = m.info
+        Column(Modifier.fillMaxSize().background(Color(0xFF05080C)).padding(12.dp)) {
+            Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                if (i != null) {
+                    val ratio = i.width.toFloat() / i.height
+                    BoxWithConstraints(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        val side = turn % 180 != 0
+                        val w = if (side) minOf(maxHeight, maxWidth * ratio) else minOf(maxWidth, maxHeight * ratio)
+                        AndroidView({ c -> TextureView(c).apply {
+                            surfaceTextureListener = object : TextureView.SurfaceTextureListener {
+                                var s: Surface? = null
+                                override fun onSurfaceTextureAvailable(t: SurfaceTexture, w: Int, h: Int) { s = Surface(t); m.attach(s) }
+                                override fun onSurfaceTextureSizeChanged(t: SurfaceTexture, w: Int, h: Int) {}
+                                override fun onSurfaceTextureDestroyed(t: SurfaceTexture): Boolean { m.attach(null); s?.release(); return true }
+                                override fun onSurfaceTextureUpdated(t: SurfaceTexture) {}
+                            }
+                            view = this
+                        } }, Modifier.requiredSize(w, w / ratio).rotate(turn.toFloat()))
+                    }
+                }
+                if (m.status.isNotEmpty()) Text(m.status, color = Color.White)
+            }
+            Column(Modifier.fillMaxWidth().background(Color(0x1AFFFFFF), RoundedCornerShape(28.dp))
+                .border(1.dp, Color(0x33FFFFFF), RoundedCornerShape(28.dp)).padding(12.dp)) {
+                if (i != null) {
+                    val f = i.video[m.frame.coerceIn(0, i.video.lastIndex)]
+                    Text(davDate(f.date), color = Color.White)
+                    Slider(m.frame.toFloat(), { m.seek(it.toInt()) }, valueRange = 0f..i.video.lastIndex.coerceAtLeast(1).toFloat())
+                    Row(Modifier.horizontalScroll(rememberScrollState())) {
+                        TextButton({ m.toggle() }) { Text(if (m.playing) "Pause" else "Play") }
+                        TextButton({ m.pause(); m.seek((m.frame - 1).coerceAtLeast(0)) }) { Text("◀ Frame") }
+                        TextButton({ m.pause(); m.player?.step = 1 }) { Text("Frame ▶") }
+                        TextButton({
+                            val all = listOf(.25f, .5f, 1f, 2f, 4f, 8f)
+                            m.speed = all[(all.indexOf(m.speed) + 1) % all.size]; m.player?.speed = m.speed
+                        }) { Text("${m.speed}x") }
+                        TextButton({ m.muted = !m.muted; m.player?.muted = m.muted }) { Text(if (m.muted) "Unmute" else "Mute") }
+                        TextButton({ view?.let { screenshot(it) } }) { Text("Shot") }
+                        TextButton({ turn = (turn + 90) % 360 }) { Text("Rotate") }
+                        TextButton({
+                            requestedOrientation = if (resources.configuration.orientation == 1)
+                                ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE else ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
+                        }) { Text("Landscape") }
+                        TextButton({ details = true }) { Text("Info") }
+                    }
+                }
+                Button({ pick.launch(arrayOf("*/*")) }, Modifier.fillMaxWidth()) { Text("Open DAV file") }
+            }
+        }
+        if (details && i != null) AlertDialog({ details = false }, { TextButton({ details = false }) { Text("OK") } },
+            title = { Text("Recording info") }, text = {
+                Text("Channel: ${i.channel + 1}\nStart: ${davDate(i.video.first().date)}\nEnd: ${davDate(i.video.last().date)}\n" +
+                    "Duration: ${i.video.last().ms / 1000} s\nResolution: ${i.width}×${i.height}\nFPS: ${if (i.fps > 0) i.fps else "unknown"}\n" +
+                    "Codec: ${if (i.hevc) "H.265" else "H.264"}\nAudio: ${if (i.audio.isEmpty()) "none" else if (i.audioCodec in listOf(10, 12, 14, 16, 22, 26)) "${i.rate} Hz" else "unsupported codec"}\n" +
+                    "Damaged sections skipped: ${i.damaged}")
+            })
+    }
+    override fun onStop() { super.onStop(); androidx.lifecycle.ViewModelProvider(this)[PlayerModel::class.java].pause() }
+}
